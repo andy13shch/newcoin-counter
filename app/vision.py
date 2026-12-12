@@ -30,28 +30,89 @@ def plane(frame):
     return cv.warpPerspective(frame, m, (1300, 850)), np.linalg.inv(m), p.tolist()
 
 
+def _fit_bg_plane(lab):
+    """Fit a smooth linear illumination/color plane (L, a, b) to background pixels."""
+    h, w = lab.shape[:2]
+    step = max(4, min(h, w) // 60)
+    sub = lab[::step, ::step]
+    sh, sw = sub.shape[:2]
+    med = np.median(sub.reshape(-1, 3), axis=0)
+    # Keep pixels near the global background median so coins do not bias the plane.
+    close = (
+        (np.abs(sub[:, :, 0] - med[0]) < 34.0)
+        & (np.abs(sub[:, :, 1] - med[1]) < 18.0)
+        & (np.abs(sub[:, :, 2] - med[2]) < 18.0)
+    )
+    if int(close.sum()) < max(12, int(0.20 * sh * sw)):
+        return np.broadcast_to(med.astype(np.float32), (h, w, 3)), med
+
+    ys, xs = np.nonzero(close)
+    xn = xs.astype(np.float32) / max(1, sw - 1)
+    yn = ys.astype(np.float32) / max(1, sh - 1)
+    A = np.column_stack([xn, yn, np.ones_like(xn)])
+    coeffs, _, _, _ = np.linalg.lstsq(A, sub[ys, xs].astype(np.float32), rcond=None)
+
+    # Evaluate plane on a coarse grid and bilinearly upsample (fast & exact for linear planes).
+    gx = np.linspace(0.0, 1.0, sw, dtype=np.float32)
+    gy = np.linspace(0.0, 1.0, sh, dtype=np.float32)
+    xx, yy = np.meshgrid(gx, gy)
+    plane_small = (
+        xx[:, :, None] * coeffs[0]
+        + yy[:, :, None] * coeffs[1]
+        + coeffs[2]
+    ).astype(np.float32)
+    bg_plane = cv.resize(plane_small, (w, h), interpolation=cv.INTER_LINEAR)
+    return bg_plane, med
+
+
 def masks(frame):
-    b,g,r=cv.split(cv.GaussianBlur(frame,(5,5),1.25))
-    level=float(np.median(g[::7,::7]))
-    warmth=cv.subtract(r,b)
-    base=float(np.median(warmth[::7,::7]))
-    # A white sheet can be darker than a coin on the next table.
-    # Evaluate chroma and luminance separately at every exposure.
-    warm=(warmth>max(29,base+21)) & (cv.subtract(g,b)>max(10,base*.36)) & (g>level*.47)
-    bright=g>min(202,max(102,level+39))
-    white=base<33 and level>=95
-    light=warm | (bright if level<171 else (bright & (warmth>base+8))) if white else bright
-    if white:
-        # Edge evidence breaks shadows bridging adjacent pale tokens.
-        chroma_edges=cv.Canny(warmth,38,92)
-        light[(chroma_edges!=0)&(warmth<base+24)]=False
-    dark=(g<min(88,level*.59)) & ((cv.absdiff(r,g)<21)|(g<48))
-    if level<67:
-        dark[:]=False
-    for side,raw in [('A',light),('B',dark)]:
-        mask=cv.medianBlur(raw.astype('uint8')*255,5)
-        kernel=cv.getStructuringElement(cv.MORPH_ELLIPSE,(5,5))
-        yield side,cv.morphologyEx(mask,cv.MORPH_OPEN,kernel)
+    """Segment light (side A) and dark (side B) coins on arbitrary backgrounds.
+
+    Models uneven lighting via a linear CIE Lab background plane so pale wooden
+    tokens remain visible even on bright/uneven white sheets, colored mats,
+    wood tables, or gray surfaces.
+    """
+    blur = cv.GaussianBlur(frame, (5, 5), 1.25)
+    lab = cv.cvtColor(blur, cv.COLOR_BGR2LAB).astype(np.float32)
+    bg_plane, med = _fit_bg_plane(lab)
+
+    L = lab[:, :, 0]
+    a_ch = lab[:, :, 1]
+    b_ch = lab[:, :, 2]
+    dL = L - bg_plane[:, :, 0]
+    da = a_ch - bg_plane[:, :, 1]
+    db = b_ch - bg_plane[:, :, 2]
+    d_chroma = np.hypot(da, db)
+    abs_chroma = np.hypot(a_ch - 128.0, b_ch - 128.0)
+
+    # Side B: matte black reverse — dark, neutral chroma, and noticeably darker than local bg.
+    bg_L0 = float(med[0])
+    bg_chroma0 = float(np.hypot(med[1] - 128.0, med[2] - 128.0))
+    if bg_L0 < 62.0:
+        dark = np.zeros(frame.shape[:2], dtype=bool)
+    else:
+        dark_L_cap = min(98.0, bg_L0 * 0.68)
+        dark = (L < dark_L_cap) & (dL < -26.0) & ((abs_chroma < 17.0) | (L < 52.0))
+
+    # Side A: pale birch plywood — warmer than neutral/cool bg, or distinct chroma on colored bg,
+    # or brighter than dark/wood tables.
+    bg_is_neutral = bg_chroma0 < 16.0
+    warm_wood = (db > 4.8) & (b_ch > 131.0) & (L > 72.0) & (dL > -55.0)
+    bright_wood = (dL > 20.0) & (L > 105.0) & (b_ch > 130.0)
+    colored_bg_fg = (~bg_is_neutral) & (d_chroma > 18.0) & (L > 70.0)
+
+    light = (~dark) & (warm_wood | bright_wood | colored_bg_fg)
+
+    if bg_is_neutral and bg_L0 >= 110.0:
+        # Break faint shadow bridges between adjacent pale coins on white/light sheets.
+        b_u8 = np.clip(b_ch, 0, 255).astype(np.uint8)
+        chroma_edges = cv.Canny(b_u8, 30, 80)
+        light[(chroma_edges != 0) & (db < 6.0)] = False
+
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5))
+    for side, raw in [('A', light), ('B', dark)]:
+        mask = cv.medianBlur(raw.astype('uint8') * 255, 5)
+        yield side, cv.morphologyEx(mask, cv.MORPH_OPEN, kernel)
 
 def separate(c, minimum, templates):
     """Distance peaks seed regular convex tokens. Require visible boundary support."""
