@@ -171,6 +171,13 @@ def separate(c, minimum, templates):
 
 
 def segment(frame,minimum,profile):
+    try:
+        from vision_ai import ai_available, segment_ai
+        if ai_available():
+            yield from segment_ai(frame)
+            return
+    except Exception:
+        pass
     for side,mask in masks(frame):
         output=[]
         for c in cv.findContours(mask,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE)[0]:
