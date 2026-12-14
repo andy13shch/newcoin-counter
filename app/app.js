@@ -284,7 +284,12 @@ if(operator){
   window.addEventListener('pagehide',pauseInBackground);
   window.addEventListener('pageshow',resumeIfNeeded)
 }
+function stopRemoteCam(){
+  if(remoteTimer){clearInterval(remoteTimer);remoteTimer=null}
+  remoteActive=false;
+}
 function stop(){
+  stopRemoteCam();
   if(editing)endField();
   suspended=false;releaseCamera();
   rotated=false;layoutVideo();
@@ -372,6 +377,96 @@ async function example(n){
   if(n===8)profile=null;
   ready()
 }
+let remoteTimer=null, remoteActive=false, remoteSeq=0, remotePollBusy=false;
+
+async function pollRemoteFrame(){
+  if(!remoteActive||remotePollBusy)return;
+  remotePollBusy=true;
+  try{
+    const r=await fetch('/remote/frame?since='+remoteSeq,{cache:'no-store'});
+    if(r.status===200){
+      const nextSeq=Number(r.headers.get('X-Frame-Seq')||0);
+      const b=await r.blob();
+      if(mode==='idle'&&!busy&&!editing){
+        const bmp=await createImageBitmap(b);
+        const first=!frame;
+        if(!frame)frame=document.createElement('canvas');
+        frame.width=bmp.width;frame.height=bmp.height;
+        frame.getContext('2d').drawImage(bmp,0,0);
+        bmp.close?.();
+        blob=b;
+        source='remote';
+        live=false;video.hidden=true;canvas.hidden=false;$('#empty').hidden=true;
+        if(first){
+          profile=read(key());
+          if(!!profile?.marks!==marked)profile=null;
+          if(modal.open)modal.close();
+          state('Камера телефона (Wi-Fi)');
+          ready();
+        }else{
+          draw();
+        }
+      }
+      if(nextSeq>remoteSeq)remoteSeq=nextSeq;
+    }
+  }catch(_){}
+  finally{remotePollBusy=false}
+}
+
+async function openRemoteCamModal(){
+  if(busy||sending)return;
+  try{
+    const info=await fetch('/remote/start').then(r=>r.json());
+    if(!info.ok)throw Error('Не удалось запустить сервер для телефона.');
+    stop();
+    remoteActive=true;
+    remoteSeq=info.seq||0;
+    remoteTimer=setInterval(pollRemoteFrame,320);
+
+    const hasHttps=!!info.https_url;
+    const body=dialog('Камера телефона (Wi-Fi)','');
+    const wrap=document.createElement('div');
+    wrap.style.cssText='display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center';
+
+    const tabs=document.createElement('div');
+    tabs.style.cssText='display:flex;gap:8px;width:100%';
+    const bLive=document.createElement('button');
+    bLive.textContent='Живое видео (HTTPS)';
+    bLive.style.flex='1';
+    const bPhoto=document.createElement('button');
+    bPhoto.textContent='Быстрое фото (HTTP)';
+    bPhoto.style.flex='1';
+    if(hasHttps)tabs.append(bLive);
+    if(info.http_url)tabs.append(bPhoto);
+
+    const img=document.createElement('img');
+    img.style.cssText='width:240px;height:240px;border-radius:12px;border:1px solid #dddedc;background:#fff;image-rendering:pixelated';
+    const urlP=document.createElement('p');
+    urlP.style.cssText='font-size:12px;word-break:break-all;color:#606775;margin:0';
+    const tip=document.createElement('p');
+    tip.style.cssText='font-size:13px;color:#20242c;margin:0';
+
+    function showMode(useHttps){
+      bLive.className=useHttps?'primary':'';
+      bPhoto.className=!useHttps?'primary':'';
+      img.src=useHttps?info.qr_https:info.qr_http;
+      urlP.textContent=useHttps?info.https_url:info.http_url;
+      tip.textContent=useHttps
+        ?'Отсканируйте камерой телефона (в одной Wi-Fi сети с ПК). При первом открытии нажмите «Дополнительно → Перейти» — начнётся живой поток. Весь ИИ работает на компьютере!'
+        :'Отсканируйте камерой телефона — откроется мгновенно без предупреждений о сертификате. Делайте снимки на телефоне, они сразу появятся на экране компьютера!';
+    }
+    bLive.onclick=()=>showMode(true);
+    bPhoto.onclick=()=>showMode(false);
+    showMode(hasHttps);
+
+    wrap.append(tabs,img,tip,urlP);
+    body.append(wrap);
+  }catch(e){
+    notice(e.message||'Ошибка запуска QR-камеры',true);
+  }
+}
+
+$('#phoneCam')?.addEventListener('click',openRemoteCamModal);
 $('#camera').onclick=openCamera;$('#demo').onclick=()=>example(8);
 $('#photo').onclick=()=>$('#file').click();
 $('#file').onchange=async e=>{

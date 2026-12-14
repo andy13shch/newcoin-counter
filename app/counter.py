@@ -7,11 +7,13 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 from urllib.error import URLError
 import cv2 as cv
 import numpy as np
 from vision import detect
+from remote_cam import BRIDGE
 
 ROOT = Path(__file__).resolve().parent
 from ledger import Ledger
@@ -79,6 +81,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(connection.ledger.info())
         if path=='/ping':
             return self.reply({'app':'newcoins-17839','version':5})
+        if path=='/remote/start':
+            return self.reply(BRIDGE.start())
+        if path=='/remote/frame':
+            qs=parse_qs(urlparse(self.path).query)
+            try:
+                since=int((qs.get('since') or ['0'])[0])
+            except ValueError:
+                since=0
+            img_bytes, seq = BRIDGE.get_frame()
+            if not img_bytes or seq <= since:
+                self.send_response(204)
+                self.send_header('Cache-Control','no-store')
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header('Content-Type','image/jpeg')
+            self.send_header('Content-Length',str(len(img_bytes)))
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Frame-Seq',str(seq))
+            self.end_headers()
+            self.wfile.write(img_bytes)
+            return
         if path not in CACHE:
             return self.send_error(404)
         self.reply(*CACHE[path])
