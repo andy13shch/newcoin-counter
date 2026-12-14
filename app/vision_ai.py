@@ -19,7 +19,7 @@ import numpy as np
 
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "newcoins_seg.onnx"
 INPUT_SIZE = 640
-CONF_THRESH = 0.35
+CONF_THRESH = 0.68
 IOU_THRESH = 0.45
 
 _BACKEND: tuple[str, object] | None = None
@@ -165,7 +165,14 @@ def segment_ai(frame: np.ndarray) -> Iterator[tuple[str, list[np.ndarray]]]:
         largest = max(cnts, key=cv.contourArea)
         if cv.contourArea(largest) < 50:
             continue
-        side = "A" if int(cls_k[idx]) == 0 else "B"
+        # Verify side A (wood) vs side B (black) using mean pixel luminance inside the mask
+        mask_mean_v = float(cv.mean(frame, mask=binary)[1])  # Green channel proxy for luminance
+        if mask_mean_v < 78.0:
+            side = "B"
+        elif mask_mean_v > 115.0:
+            side = "A"
+        else:
+            side = "A" if int(cls_k[idx]) == 0 else "B"
         contours_by_side[side].append(largest)
 
     yield "A", contours_by_side["A"]
