@@ -341,7 +341,7 @@ def local_twenty(coins, profile):
         del c['uncertain']
 
 
-def detect(frame, mode='scan', profile=None, markers=False, zone=None):
+def detect(frame, mode='scan', profile=None, markers=False, zone=None, expected_side=None):
     h,w = frame.shape[:2]
     field, inv, marks = plane(frame) if markers else (frame, None, None)
     if markers and marks is None:
@@ -379,9 +379,13 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None):
         sides = set(c['side'] for c in row)
         if len(sides)!=1:
             raise ValueError('Поверните все пять монет одинаковой стороной вверх.')
+        if expected_side == 'A' and sides != {'A'}:
+            raise ValueError('Положите все пять монет лицевой (деревянной) стороной вверх.')
+        if expected_side == 'B' and sides != {'B'}:
+            raise ValueError('Переверните все пять монет чёрной стороной вверх.')
         if sides=={'B'}:
             if not profile:
-                raise ValueError('Сначала снимите ряд цифрами вверх.')
+                raise ValueError('Сначала снимите 5 монет лицевой стороной вверх.')
             if max(abs(np.array(sizes)/profile['sizes']-1)) > .17:
                 raise ValueError('Масштаб изменился. Повторите настройку с лицевой стороны.')
             profile = dict(profile, back=sizes, learned=True)

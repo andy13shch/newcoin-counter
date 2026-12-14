@@ -183,15 +183,24 @@ function render(){
   $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
-    action('Повторить',ready);action('Сохранить ряд',saveProfile,true)
+    action('Повторить',ready);
+    action(result?.profile?.learned?'Сохранить чёрную сторону':'Сохранить лицевую',saveProfile,true)
   }else if(mode==='review'){
     action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
   }else if(mode==='done'){
     action(sending?'Отправка…':'Следующий чек',ready,true).disabled=sending
   }else if(!source)action('Начать с камеры',openCamera,true);
-  else {
-    if(profile)action('Настроить',()=>scan(true));
-    action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
+  else if(!profile){
+    action('1. Снять 5 спереди',()=>scan(true,false,'A'),true);
+    action('2. Снять 5 чёрных',()=>scan(true,false,'B')).disabled=true
+  }else if(!profile.learned){
+    action('1. Переснять спереди',()=>scan(true,false,'A'));
+    action('2. Снять 5 чёрных',()=>scan(true,false,'B'),true);
+    action('Посчитать',()=>scan(false))
+  }else {
+    action('Спереди',()=>scan(true,false,'A'));
+    action('Чёрные',()=>scan(true,false,'B'));
+    action('Посчитать',()=>scan(false),true)
   }
   for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;
   totals();updateDesk();
@@ -214,9 +223,10 @@ function ready(){
     if(video.paused)video.play().catch(()=>{if(live)notice('Включите камеру заново.',true)})
   }
   notice(!source?'Включите камеру или выберите фото с рядом монет.':
-    !profile?'Разложите 1, 2, 5, 10 и 20 в один ряд с зазорами. Снимите ряд.':
+    !profile?'Шаг 1 из 2: разложите 1, 2, 5, 10 и 20 лицевой (деревянной) стороной вверх и нажмите «1. Снять 5 спереди».':
+    !profile.learned?'Шаг 2 из 2: переверните все 5 монет чёрной стороной вверх и нажмите «2. Снять 5 чёрных» (или сразу «Посчитать»).':
     source==='demo'?'Учебный кадр. Записи сохраняются отдельно.':
-    isCam()?'Выложите монеты в один слой с промежутками.':'Проверьте масштаб. Для снимка с другой высоты повторите настройку.');
+    isCam()?'Обе стороны откалиброваны! Выложите монеты в один слой и нажмите «Посчитать».':'Проверьте масштаб. Для снимка с другой высоты повторите настройку.');
   render()
 }
 let rotated=false, suspended=false, cameraEpoch=0;
@@ -389,7 +399,7 @@ function draw(){
   })
 }
 let nextUploadAt=0;
-async function scan(setup,empty=false){
+async function scan(setup,empty=false,expectedSide=null){
   if(busy||!source||sending||editing)return;
   if(!setup&&!empty&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
   if(isCam()&&!stream){notice('Подключите камеру заново.',true);return}
@@ -404,7 +414,9 @@ async function scan(setup,empty=false){
       throw Error('Верните исходную ориентацию телефона или выберите «Новый ряд» в настройках.');
     const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95)),5000,'Кадр не готов. Повторите снимок.');
     if(!data)throw Error('Не удалось получить снимок. Повторите ещё раз.');
-    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks()};
+    const sendProfile=setup&&(expectedSide==='A'||!profile)?null:profile;
+    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:sendProfile,markers:hasMarks()};
+    if(setup&&expectedSide)options.expected_side=expectedSide;
     const request=async()=>{
       // Capture immediately, but respect the 250 ms interval on the operator socket.
       const wait=nextUploadAt-performance.now();
